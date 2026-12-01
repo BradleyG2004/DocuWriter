@@ -6,7 +6,12 @@ from unittest.mock import patch
 import requests
 
 from docuwriter.config import Settings
-from docuwriter.llm_client import LLMError, OllamaProvider, OpenAICompatibleProvider
+from docuwriter.llm_client import (
+    LLMError,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    build_document_context_with_ai,
+)
 from docuwriter.models import Placeholder
 
 BATCH = [Placeholder("a", "Intro", "Describe the scope", "<here>x</here>", "paragraph")]
@@ -28,6 +33,12 @@ class LLMErrorTests(unittest.TestCase):
         self.assertIn("unreachable", error.message)
         self.assertIsInstance(error.cause, requests.ConnectionError)
         self.assertIsInstance(error, RuntimeError)
+
+    def test_document_summary_strips_here_tags(self) -> None:
+        summary = build_document_context_with_ai(
+            [{"text": "Architecture: <here>Describe the hosting</here>"}], "AWS EKS")
+        self.assertNotIn("<here>", summary)
+        self.assertIn("[to fill: Describe the hosting]", summary)
 
     def test_openai_timeout_raises_llm_error(self) -> None:
         with patch("docuwriter.llm_client.requests.post", side_effect=requests.Timeout("slow")):

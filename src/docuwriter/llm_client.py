@@ -214,6 +214,8 @@ def build_document_context_with_ai(
 ) -> str:
     """Build a compact per-target context summary without requiring a model."""
     target_text = "\n".join(str(block.get("text", "")) for block in target_blocks)
+    # Raw <here> tags would leak markup into the prompt; keep the instruction only.
+    target_text = re.sub(r"<here>(.*?)</here>", r"[to fill: \1]", target_text, flags=re.DOTALL)
     return (
         "Objet du document : document à compléter à partir de sa structure et de ses zones.\n"
         f"Structure cible : {target_text[:1200]}\n"

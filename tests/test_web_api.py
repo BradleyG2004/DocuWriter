@@ -155,6 +155,22 @@ class WebApiTests(unittest.TestCase):
         reloaded = self.client.get(f"/api/sessions/{sid}").json()["target_docs"][0]
         self.assertEqual(reloaded["status"], "in_validation")
 
+    def test_batches_never_split_a_table_row(self) -> None:
+        session = self.client.post("/api/templates/purchase-order/sessions").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
+            stream = self.client.post(f"/api/sessions/{sid}/targets/{target['doc_id']}/fill-stream")
+        started = json.loads(stream.text.split("\n\n")[0][len("data: "):])
+        coords = {m["placeholder_id"]: m["table_coords"] for m in target["markers"]}
+        row_of_batch: dict[tuple[int, int], set[int]] = {}
+        for index, batch in enumerate(started["batches"]):
+            self.assertLessEqual(len(batch), 5)
+            for marker_id in batch:
+                if coords[marker_id]:
+                    row_of_batch.setdefault(tuple(coords[marker_id][:2]), set()).add(index)
+        self.assertEqual(len(row_of_batch), 4)  # four item rows
+        self.assertTrue(all(len(batches) == 1 for batches in row_of_batch.values()))
+
     def test_llm_failure_returns_502_and_stream_error_event(self) -> None:
         class DownProvider:
             def complete_batch(self, context_text: str, batch: list[Placeholder]) -> tuple[list[ReplacementPair], bool]:

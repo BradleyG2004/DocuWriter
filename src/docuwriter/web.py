@@ -149,13 +149,38 @@ def _plan_fill(session: Session, target: TargetDocumentState, marker_ids: list[s
     settings = _settings(session)
     context = "\n".join(item.preview_excerpt for item in session.context_docs)
     target.generated_context_summary = build_document_context_with_ai(target.blocks, context)
-    size = max(1, settings.batch_size)
     return FillJob(
         settings,
         BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars)),
         target.generated_context_summary,
-        [marker_ids[start:start + size] for start in range(0, len(marker_ids), size)],
+        _batches(target, marker_ids, max(1, settings.batch_size)),
     )
+
+
+def _batches(target: TargetDocumentState, marker_ids: list[str], size: int) -> list[list[str]]:
+    """Pack zones into batches of at most ``size`` without splitting a table row.
+
+    The cells of one row (description, quantity, price, total...) only make sense
+    together; split across two prompts, small models mix values between rows.
+    """
+    by_id = {marker.marker_id: marker for marker in target.markers}
+    units: list[list[str]] = []
+    for marker_id in marker_ids:
+        coords = by_id[marker_id].table_coords
+        row = coords[:2] if coords else None
+        previous = by_id[units[-1][-1]].table_coords if units else None
+        if row is not None and previous is not None and previous[:2] == row:
+            units[-1].append(marker_id)
+        else:
+            units.append([marker_id])
+    batches: list[list[str]] = []
+    for unit in units:
+        if batches and len(batches[-1]) + len(unit) <= size:
+            batches[-1].extend(unit)
+        else:
+            # A row wider than the batch size still gets its own batches.
+            batches.extend(unit[start:start + size] for start in range(0, len(unit), size))
+    return batches
 
 
 def _run_batch(job: FillJob, target: TargetDocumentState, marker_ids: list[str]) -> list[InteractiveMarker]:

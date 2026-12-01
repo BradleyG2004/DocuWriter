@@ -212,6 +212,18 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     async def llm_error_handler(_: Request, error: LLMError) -> JSONResponse:
         return JSONResponse(status_code=502, content=_llm_error_body(error))
 
+    @app.get("/api/config/llm")
+    def llm_config() -> JsonBody:
+        """Active provider and model for the top-bar badge. Never exposes API keys."""
+        settings = Settings.from_env(data_dir)
+        is_ollama = settings.llm_provider == "ollama"
+        return {
+            "provider": settings.llm_provider,
+            "model": settings.ollama_model if is_ollama else settings.openai_model,
+            "base_url": settings.ollama_host if is_ollama else settings.openai_base_url,
+            "rag_thresholds": {"high": settings.rag_high_threshold, "low": settings.rag_low_threshold},
+        }
+
     def get_session(session_id: str) -> Session:
         # The id becomes a directory name: reject anything that is not a uuid4 hex.
         if not SESSION_ID_PATTERN.fullmatch(session_id):

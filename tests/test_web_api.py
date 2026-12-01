@@ -155,6 +155,25 @@ class WebApiTests(unittest.TestCase):
         reloaded = self.client.get(f"/api/sessions/{sid}").json()["target_docs"][0]
         self.assertEqual(reloaded["status"], "in_validation")
 
+    def test_zones_skipped_by_the_model_are_requested_again(self) -> None:
+        class ForgetfulProvider(FakeProvider):
+            calls: list[int] = []
+
+            def complete_batch(self, context_text: str, batch: list[Placeholder]) -> tuple[list[ReplacementPair], bool]:
+                self.calls.append(len(batch))
+                pairs, ok = super().complete_batch(context_text, batch)
+                return (pairs[1:] if len(self.calls) == 1 else pairs), ok  # drops one zone the first time
+
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        first_batch = 5
+        provider = ForgetfulProvider()
+        with patch("docuwriter.web.create_provider", return_value=provider):
+            filled = self.client.post(f"/api/sessions/{sid}/targets/{target['doc_id']}/fill").json()
+        self.assertEqual(provider.calls[:2], [first_batch, 1])
+        self.assertTrue(all(marker["proposed_replacement"] for marker in filled["markers"]))
+        self.assertEqual(len(filled["markers"]), len(target["markers"]))
+
     def test_batches_never_split_a_table_row(self) -> None:
         session = self.client.post("/api/templates/purchase-order/sessions").json()
         sid, target = session["session_id"], session["target_docs"][0]

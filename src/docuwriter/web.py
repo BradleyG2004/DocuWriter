@@ -191,8 +191,15 @@ def _run_batch(job: FillJob, target: TargetDocumentState, marker_ids: list[str])
     if not placeholders:
         return []
     context = job.summary + "\n" + job.retriever.retrieve_for_batch(placeholders, job.settings.max_context_chars)
-    pairs, _ = create_provider(job.settings).complete_batch(context, placeholders)
+    provider = create_provider(job.settings)
+    pairs, _ = provider.complete_batch(context, placeholders)
     proposals = {pair.placeholder_id: pair.proposed_replacement for pair in pairs}
+    skipped = [placeholder for placeholder in placeholders if placeholder.placeholder_id not in proposals]
+    if skipped:
+        # Small models sometimes drop entries from the JSON list: ask once more for those only.
+        retry_context = job.summary + "\n" + job.retriever.retrieve_for_batch(skipped, job.settings.max_context_chars)
+        retried, _ = provider.complete_batch(retry_context, skipped)
+        proposals.update({pair.placeholder_id: pair.proposed_replacement for pair in retried})
     updated: list[InteractiveMarker] = []
     for index, marker in enumerate(target.markers):
         if marker.marker_id not in proposals:

@@ -318,13 +318,17 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             comments = [*comments, str(payload["review_comment"])]
         if payload.get("clear_comments"):
             comments = []
+        proposal = str(payload.get("proposed_replacement", marker.proposed_replacement))
         target.markers[index] = replace(
             marker,
             user_instruction=str(payload.get("user_instruction", marker.user_instruction)),
-            proposed_replacement=str(payload.get("proposed_replacement", marker.proposed_replacement)),
+            proposed_replacement=proposal,
             color=str(payload.get("color", marker.color)),
             review_comments=comments,
         )
+        if proposal != marker.proposed_replacement:
+            # Hand-written text: the retrieval confidence no longer describes it.
+            target.markers[index] = replace(target.markers[index], rag_score=None, rag_confidence=None, rag_source="")
         store.save(session)
         return asdict(target.markers[index])
 

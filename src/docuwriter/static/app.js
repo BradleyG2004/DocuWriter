@@ -229,6 +229,7 @@ const zoneState = (marker) => state.zoneStates.get(marker.placeholder_id) ?? "id
 
 function renderZonesPanel(target) {
   $("#zone-count").textContent = target.markers.length;
+  $("#panel-legend").hidden = !target.markers.some((marker) => marker.rag_confidence && marker.proposed_replacement);
   renderZoneList($("#zone-list"), target, {
     activeId: state.activeZoneId,
     busy: state.busy,

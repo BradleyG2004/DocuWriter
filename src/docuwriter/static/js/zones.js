@@ -2,6 +2,30 @@
 import { h, icon } from "./dom.js";
 import { zoneHint, zoneName } from "./viewer.js";
 
+const CONFIDENCE = {
+  high: { label: "High context", variant: "chip-success" },
+  moderate: { label: "Moderate context", variant: "chip-warning" },
+  low: { label: "Low context — review carefully", variant: "chip-danger" },
+};
+
+/** Colour badge telling how much evidence the retriever found for this zone. */
+export function confidenceBadge(marker) {
+  const level = CONFIDENCE[marker.rag_confidence];
+  if (!level || !marker.proposed_replacement) return null;
+  const source = marker.rag_source ? ` in ${marker.rag_source}` : "";
+  return h("span", {
+    class: `chip ${level.variant}`,
+    dataset: { tooltip: `Best BM25 match${source}: ${Number(marker.rag_score ?? 0).toFixed(2)} per query term` },
+  }, h("span", { class: "dot" }), level.label);
+}
+
+function sourceLine(marker) {
+  if (!marker.proposed_replacement || !marker.rag_confidence) return null;
+  return h("div", { class: "zone-source" },
+    marker.rag_source ? ["Grounded mostly in ", h("strong", {}, marker.rag_source)]
+      : "No matching passage in your context documents — the model wrote this from general knowledge.");
+}
+
 function zoneDetail(marker, handlers) {
   const proposal = h("textarea", {
     class: "textarea", rows: "5", id: `proposal-${marker.placeholder_id}`,
@@ -14,6 +38,7 @@ function zoneDetail(marker, handlers) {
     h("div", {},
       h("label", { class: "field-label", for: proposal.id }, "Proposed text"),
       proposal),
+    sourceLine(marker),
     h("div", { class: "zone-detail-actions" },
       h("button", {
         class: "btn btn-sm", type: "button", disabled: handlers.busy,
@@ -48,7 +73,7 @@ export function renderZoneList(list, target, handlers) {
     h("span", { class: "zone-state", "aria-hidden": "true" }),
     h("span", { class: "zone-name" }, zoneName(marker, index)),
     h("span", { class: "zone-hint" }, zoneHint(marker)),
-    h("span", { class: "zone-badges" }, ...(handlers.badges?.(marker) ?? [])),
+    h("span", { class: "zone-badges" }, confidenceBadge(marker)),
     ),
     active ? zoneDetail(marker, handlers) : null);
   }));

@@ -62,10 +62,12 @@ class WebApiTests(unittest.TestCase):
                 f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker_id}/regenerate")
         self.assertEqual(regenerated.status_code, 200)
         self.assertTrue(regenerated.json()["proposed_replacement"].startswith("Generated for"))
+        self.assertIn(regenerated.json()["rag_confidence"], {"high", "moderate", "low"})
 
         edited = self.client.patch(f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker_id}",
                                    json={"proposed_replacement": "Manually edited text"})
         self.assertEqual(edited.json()["proposed_replacement"], "Manually edited text")
+        self.assertIsNone(edited.json()["rag_confidence"])  # hand-written: no retrieval claim
 
         validated = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/validate")
         self.assertEqual(validated.status_code, 200)

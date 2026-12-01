@@ -373,6 +373,25 @@ async function regenerateZone(markerId) {
   }
 }
 
+// ---------- Model badge ----------
+
+const PROVIDERS = { ollama: { name: "Ollama", icon: "cpu", where: "runs locally" },
+  openai: { name: "OpenAI", icon: "cloud", where: "cloud API" } };
+
+async function loadModelBadge() {
+  const badge = $("#model-badge");
+  try {
+    const config = await api.llmConfig();
+    const provider = PROVIDERS[config.provider] ?? { name: config.provider, icon: "cpu", where: "" };
+    $("#model-label").textContent = `${provider.name} · ${config.model}`;
+    badge.querySelector("use").setAttribute("href", `#i-${provider.icon}`);
+    badge.title = `${provider.name} (${provider.where}) — ${config.base_url}`;
+    badge.classList.remove("is-unknown");
+  } catch {
+    $("#model-label").textContent = "model unavailable";
+  }
+}
+
 // ---------- Sidebar sections ----------
 
 function initCollapsibles() {
@@ -419,4 +438,5 @@ $("#new-session").addEventListener("click", newSession);
 $("#load-demo").addEventListener("click", loadDemo);
 $("#empty-demo").addEventListener("click", loadDemo);
 $("#fill-btn").addEventListener("click", () => fillTarget());
+loadModelBadge();
 resumeSession();

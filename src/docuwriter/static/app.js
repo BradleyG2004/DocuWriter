@@ -2,13 +2,20 @@
 import { api, ApiError } from "./js/api.js";
 import { $, $$, h, icon } from "./js/dom.js";
 import { showToast } from "./js/toast.js";
+import { initTooltips } from "./js/tooltip.js";
+import { focusZone, renderDocument } from "./js/viewer.js";
+import { renderZoneList } from "./js/zones.js";
 
 const SESSION_KEY = "docuwriter-session";
 const STATUS_LABELS = { to_fill: "To fill", in_validation: "In review", validated: "Validated" };
 
 const state = {
-  session: null,     // last payload from the API
-  activeDocId: null, // selected template
+  session: null,          // last payload from the API
+  activeDocId: null,      // selected template
+  activeZoneId: null,     // selected completion zone
+  zoneStates: new Map(),  // marker id -> "queued" | "pending" while the model works
+  freshIds: new Set(),    // zones filled since the last render (entry animation)
+  busy: false,            // a generation is running
 };
 
 const activeTarget = () => state.session?.target_docs.find((doc) => doc.doc_id === state.activeDocId) ?? null;
@@ -184,7 +191,7 @@ function renderTargetList() {
     return h("li", {}, h("button", {
       class: "doc-item", type: "button", title: doc.filename,
       "aria-current": doc.doc_id === state.activeDocId ? "true" : "false",
-      onclick: () => { state.activeDocId = doc.doc_id; render(); },
+      onclick: () => { state.activeDocId = doc.doc_id; state.activeZoneId = null; render(); },
     },
     h("span", { class: "status-dot", dataset: { status: doc.status }, title: STATUS_LABELS[doc.status] }),
     h("span", { class: "doc-text" },
@@ -212,6 +219,91 @@ function render() {
   if (!target) return;
   $("#doc-name").textContent = target.filename;
   renderStatusChip(target);
+  renderTargetView(target);
+}
+
+// ---------- Document viewer & zones panel ----------
+
+const zoneState = (marker) => state.zoneStates.get(marker.placeholder_id) ?? "idle";
+
+function renderZonesPanel(target) {
+  $("#zone-count").textContent = target.markers.length;
+  renderZoneList($("#zone-list"), target, {
+    activeId: state.activeZoneId,
+    busy: state.busy,
+    zoneState,
+    onSelect: (id) => selectZone(id === state.activeZoneId ? null : id, { scroll: true }),
+    onSaveProposal: saveProposal,
+    onRegenerate: regenerateZone,
+  });
+}
+
+function renderTargetView(target) {
+  renderDocument($("#paper"), target, { zoneState, freshIds: state.freshIds, onZoneClick: (id) => selectZone(id) });
+  state.freshIds = new Set();
+  renderZonesPanel(target);
+  if (state.activeZoneId) {
+    $$("#paper .zone").forEach((zone) =>
+      zone.classList.toggle("is-active", zone.dataset.markerId === state.activeZoneId));
+  }
+}
+
+function selectZone(markerId, { scroll = false } = {}) {
+  state.activeZoneId = markerId;
+  const target = activeTarget();
+  if (!target) return;
+  renderZonesPanel(target);
+  if (!markerId) {
+    $$("#paper .zone.is-active").forEach((zone) => zone.classList.remove("is-active"));
+    return;
+  }
+  const anchored = focusZone($("#paper"), markerId);
+  if (scroll && !anchored) {
+    showToast({ variant: "info", title: "This zone has no anchor in the text preview",
+      message: "It will still be written at its position in the exported file." });
+  }
+  const item = [...$$("#zone-list .zone-item")].find((li) => li.dataset.markerId === markerId);
+  item?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function replaceMarker(docId, marker) {
+  const target = state.session?.target_docs.find((doc) => doc.doc_id === docId);
+  if (!target) return;
+  target.markers = target.markers.map((item) => item.placeholder_id === marker.placeholder_id ? marker : item);
+}
+
+async function saveProposal(markerId, text) {
+  const { session_id: sessionId } = state.session;
+  const docId = state.activeDocId;
+  try {
+    replaceMarker(docId, await api.patchMarker(sessionId, docId, markerId, { proposed_replacement: text }));
+    renderTargetList();
+    renderDocument($("#paper"), activeTarget(), { zoneState, onZoneClick: (id) => selectZone(id) });
+    focusZone($("#paper"), markerId);
+  } catch (error) {
+    reportError(error, "Could not save your edit", () => saveProposal(markerId, text));
+  }
+}
+
+async function regenerateZone(markerId) {
+  const { session_id: sessionId } = state.session;
+  const docId = state.activeDocId;
+  state.busy = true;
+  state.zoneStates.set(markerId, "pending");
+  render();
+  try {
+    const marker = await api.regenerateMarker(sessionId, docId, markerId);
+    replaceMarker(docId, marker);
+    state.freshIds.add(markerId);
+    const target = state.session.target_docs.find((doc) => doc.doc_id === docId);
+    if (target && target.status === "to_fill") target.status = "in_validation";
+  } catch (error) {
+    reportError(error, "Regeneration failed", () => regenerateZone(markerId));
+  } finally {
+    state.busy = false;
+    state.zoneStates.delete(markerId);
+    render();
+  }
 }
 
 // ---------- Sidebar sections ----------
@@ -254,6 +346,7 @@ function initDragHints() {
 
 initCollapsibles();
 initDragHints();
+initTooltips();
 initUploads();
 $("#new-session").addEventListener("click", newSession);
 $("#load-demo").addEventListener("click", loadDemo);

@@ -301,7 +301,8 @@ svg.icon { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: no
 }
 
 .sidebar-footer { padding: 12px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
-.sidebar-footer .btn { width: 100%; }
+.sidebar-footer .btn { width: 100%; min-width: 0; padding: 0 10px; }
+.sidebar-footer .btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Library dropdown */
 .library { position: relative; }

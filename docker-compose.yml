@@ -30,14 +30,33 @@ services:
       context: .
       dockerfile: ./docker/Dockerfile
     volumes:
-      - ./context:/app/context:ro
-      - ./tocomplete:/app/tocomplete:ro
-      - ./output:/app/output
+      # Sessions (SQLite + uploaded files) survive container restarts.
+      - ./data:/app/data
     depends_on:
       ollama-init:
         condition: service_completed_successfully
     environment:
       - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1}
+      - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+  # Development helper: runs the test suite / linter against the live source tree.
+  #   docker compose run --rm dev pytest
+  #   docker compose run --rm dev ruff check src tests
+  dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./pyproject.toml:/app/pyproject.toml:ro
+    environment:
+      - DOCUWRITER_DATA_DIR=/tmp/docuwriter-data
+    entrypoint: []
+    command: ["pytest", "-q"]
 
 volumes:
   ollama_models:

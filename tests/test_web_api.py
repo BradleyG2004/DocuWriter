@@ -8,6 +8,7 @@ from docx import Document
 from fastapi.testclient import TestClient
 import fitz
 
+from docuwriter.llm_client import LLMError
 from docuwriter.models import Placeholder, ReplacementPair
 from docuwriter.web import create_app
 
@@ -92,6 +93,25 @@ class WebApiTests(unittest.TestCase):
         result = fitz.open(stream=downloaded.content, filetype="pdf")
         self.assertIn("PDF content added", result[0].get_text())
         result.close()
+
+    def test_llm_failure_returns_502_and_stream_error_event(self) -> None:
+        class DownProvider:
+            def complete_batch(self, context_text: str, batch: list[Placeholder]) -> tuple[list[ReplacementPair], bool]:
+                raise LLMError("Ollama is unreachable at http://localhost:11434. Is it running?",
+                               ConnectionError("refused"), provider="ollama")
+
+        session = self.client.post("/api/sessions/demo").json()
+        sid, doc_id = session["session_id"], session["target_docs"][0]["doc_id"]
+        with patch("docuwriter.web.create_provider", return_value=DownProvider()):
+            response = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/fill")
+            stream = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/fill-stream")
+        self.assertEqual(response.status_code, 502)
+        body = response.json()
+        self.assertEqual(body["error"], "llm_unavailable")
+        self.assertTrue(body["retryable"])
+        self.assertIn("unreachable", body["message"])
+        self.assertIn('"type": "error"', stream.text)
+        self.assertIn("llm_unavailable", stream.text)
 
     def test_rejects_unsupported_upload_and_unknown_session(self) -> None:
         sid = self.client.post("/api/sessions").json()["session_id"]

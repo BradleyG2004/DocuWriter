@@ -7,13 +7,14 @@ import tempfile
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .demo import build_demo_workspace
 from .llm_client import (
+    LLMError,
     build_document_context_with_ai,
     create_provider,
     detect_zones_with_ai,
@@ -89,6 +90,15 @@ def _placeholder(marker: InteractiveMarker, for_llm: bool = False) -> Placeholde
     )
 
 
+def _llm_error_body(error: LLMError) -> JsonBody:
+    return {"error": "llm_unavailable", "message": error.message,
+            "provider": error.provider, "retryable": error.retryable}
+
+
+def _sse(event: JsonBody) -> str:
+    return f"data: {json.dumps(event)}\n\n"
+
+
 def _check_suffix(filename: str) -> str:
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED_SUFFIXES:
@@ -158,6 +168,10 @@ def create_app() -> FastAPI:
     sessions: dict[str, Session] = {}
     static_dir = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    @app.exception_handler(LLMError)
+    async def llm_error_handler(_: Request, error: LLMError) -> JSONResponse:
+        return JSONResponse(status_code=502, content=_llm_error_body(error))
 
     def get_session(session_id: str) -> Session:
         session = sessions.get(session_id)
@@ -287,10 +301,15 @@ def create_app() -> FastAPI:
         target = _find_target(session, doc_id)
 
         async def events() -> AsyncIterator[str]:
-            yield f"data: {json.dumps({'type': 'started', 'total_markers': len(target.markers)})}\n\n"
-            pairs = fill(session, target, bool((payload or {}).get("only_commented")))
-            yield f"data: {json.dumps({'type': 'batch_completed', 'replacements': [asdict(p) for p in pairs]})}\n\n"
-            yield f"data: {json.dumps({'type': 'done', 'status': target.status, 'iteration_count': target.iteration_count})}\n\n"
+            yield _sse({"type": "started", "total_markers": len(target.markers)})
+            try:
+                pairs = fill(session, target, bool((payload or {}).get("only_commented")))
+            except LLMError as error:
+                # Headers (200) are already sent once streaming starts: report in-band.
+                yield _sse({"type": "error", **_llm_error_body(error)})
+                return
+            yield _sse({"type": "batch_completed", "replacements": [asdict(p) for p in pairs]})
+            yield _sse({"type": "done", "status": target.status, "iteration_count": target.iteration_count})
 
         return StreamingResponse(events(), media_type="text/event-stream")
 

@@ -13,6 +13,34 @@ from .config import Settings
 from .models import InteractiveMarker, Placeholder, ReplacementPair
 
 
+class LLMError(RuntimeError):
+    """Raised when a completion provider cannot produce a usable answer.
+
+    Subclasses ``RuntimeError`` so existing ``except RuntimeError`` handlers keep
+    working. ``retryable`` tells the UI whether offering "Retry" makes sense.
+    """
+
+    def __init__(self, message: str, cause: BaseException | None = None,
+                 provider: str = "", retryable: bool = True) -> None:
+        super().__init__(message)
+        self.message = message
+        self.cause = cause
+        self.provider = provider
+        self.retryable = retryable
+        if cause is not None:
+            self.__cause__ = cause
+
+
+def _describe_failure(provider: str, host: str, timeout: int, error: BaseException | None) -> str:
+    if isinstance(error, requests.ConnectionError):
+        return f"{provider} is unreachable at {host}. Is it running?"
+    if isinstance(error, requests.Timeout):
+        return f"{provider} did not answer within {timeout}s."
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return f"{provider} returned HTTP {error.response.status_code}."
+    return f"{provider} returned an invalid response."
+
+
 def _parse_json(content: str) -> Any:
     cleaned = re.sub(r"/\*.*?\*/", "", content, flags=re.DOTALL)
     cleaned = re.sub(r"//[^\n]*", "", cleaned)
@@ -87,7 +115,10 @@ class OllamaProvider(CompletionProvider):
                 last_error = exc
                 if attempt < self.settings.max_retries:
                     time.sleep(2 ** attempt)
-        raise RuntimeError("Unable to obtain valid Ollama JSON response") from last_error
+        raise LLMError(
+            _describe_failure("Ollama", self.settings.ollama_host, self.settings.request_timeout, last_error),
+            last_error, provider="ollama",
+        )
 
 
 class OpenAICompatibleProvider(CompletionProvider):
@@ -98,15 +129,21 @@ class OpenAICompatibleProvider(CompletionProvider):
             "messages": [{"role": "user", "content": f"Context:\n{context_text}\nPlaceholders:\n{entries}"}],
             "response_format": {"type": "json_object"},
         }
-        response = requests.post(
-            f"{self.settings.openai_base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
-            json=payload,
-            timeout=self.settings.request_timeout,
-        )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
-        return self._pairs(_parse_json(content), batch), True
+        try:
+            response = requests.post(
+                f"{self.settings.openai_base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                json=payload,
+                timeout=self.settings.request_timeout,
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            return self._pairs(_parse_json(content), batch), True
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise LLMError(
+                _describe_failure("OpenAI", self.settings.openai_base_url, self.settings.request_timeout, exc),
+                exc, provider="openai",
+            ) from exc
 
 
 def create_provider(settings: Settings) -> CompletionProvider:

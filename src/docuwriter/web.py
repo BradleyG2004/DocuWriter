@@ -329,6 +329,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if proposal != marker.proposed_replacement:
             # Hand-written text: the retrieval confidence no longer describes it.
             target.markers[index] = replace(target.markers[index], rag_score=None, rag_confidence=None, rag_source="")
+            if target.status == "validated":
+                target.status = "in_validation"  # the validated export is now stale
         store.save(session)
         return asdict(target.markers[index])
 
@@ -404,7 +406,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         index = _marker_index(target, marker_id)
         if not run_batch(session, target, _plan_fill(session, target, [marker_id]), [marker_id]):
             raise HTTPException(status_code=502, detail="Provider returned no replacement")
-        if target.status == "to_fill":
+        if target.status != "in_validation":  # to_fill, or validated with a now stale export
             target.status = "in_validation"
             store.save(session)
         return asdict(target.markers[index])

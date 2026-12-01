@@ -76,6 +76,21 @@ class WebApiTests(unittest.TestCase):
         text = "\n".join(p.text for p in Document(BytesIO(downloaded.content)).paragraphs)
         self.assertIn("Manually edited text", text)
 
+    def test_editing_a_validated_document_reopens_it(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        base = f"/api/sessions/{sid}/targets/{target['doc_id']}"
+        marker_id = target["markers"][0]["placeholder_id"]
+        self.client.patch(f"{base}/markers/{marker_id}", json={"proposed_replacement": "v1"})
+        self.client.post(f"{base}/reopen")
+        self.assertEqual(self.client.post(f"{base}/validate").status_code, 200)
+
+        self.client.patch(f"{base}/markers/{marker_id}", json={"proposed_replacement": "v2"})
+
+        reloaded = self.client.get(f"/api/sessions/{sid}").json()["target_docs"][0]
+        self.assertEqual(reloaded["status"], "in_validation")
+        self.assertEqual(self.client.get(f"{base}/download").status_code, 403)
+
     def test_fill_passes_review_comments_to_the_model(self) -> None:
         session = self.client.post("/api/sessions/demo").json()
         sid, target = session["session_id"], session["target_docs"][0]

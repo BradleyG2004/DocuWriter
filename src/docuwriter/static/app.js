@@ -1,6 +1,7 @@
 // DocuWriter UI entry point (vanilla ES modules, no build step).
 import { api, ApiError } from "./js/api.js";
 import { $, $$, h, icon } from "./js/dom.js";
+import { openPreview } from "./js/preview.js";
 import { initThemeToggle } from "./js/theme.js";
 import { showToast } from "./js/toast.js";
 import { initTooltips } from "./js/tooltip.js";
@@ -280,7 +281,14 @@ async function saveProposal(markerId, text) {
   const docId = state.activeDocId;
   try {
     replaceMarker(docId, await api.patchMarker(sessionId, docId, markerId, { proposed_replacement: text }));
+    const target = activeTarget();
+    if (target?.status === "validated") {
+      target.status = "in_validation";
+      renderStatusChip(target);
+      updateToolbar(target);
+    }
     renderTargetList();
+    renderZonesPanel(target);
     renderDocument($("#paper"), activeTarget(), { zoneState, onZoneClick: (id) => selectZone(id) });
     focusZone($("#paper"), markerId);
   } catch (error) {
@@ -304,6 +312,59 @@ function updateToolbar(target) {
   fill.disabled = state.busy || !target.markers.length;
   fill.replaceChildren(state.busy ? h("span", { class: "spinner" }) : icon("sparkles"),
     h("span", {}, state.busy ? "Filling…" : filled ? "Refill with AI" : "Fill with AI"));
+  const download = $("#download-btn");
+  download.disabled = state.busy || !filled;
+  download.title = filled ? "" : "Fill at least one zone first";
+  $("#download-btn span").textContent = target.status === "validated" ? "Download" : "Validate & download";
+  $("#preview-btn").disabled = state.busy;
+}
+
+// ---------- Preview, validation & download ----------
+
+function triggerDownload(url) {
+  const link = h("a", { href: url, download: "" });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+async function validateAndDownload() {
+  const target = activeTarget();
+  if (!target) return false;
+  const { session_id: sessionId } = state.session;
+  try {
+    if (target.status !== "validated") {
+      const result = await api.validate(sessionId, target.doc_id);
+      target.status = result.status;
+      render();
+      showToast({ variant: "success", title: "Document validated",
+        message: `completed_${target.filename} is downloading.` });
+    }
+    triggerDownload(api.downloadUrl(sessionId, target.doc_id));
+    return true;
+  } catch (error) {
+    reportError(error, "Validation failed", validateAndDownload);
+    return false;
+  }
+}
+
+function openTargetPreview() {
+  const target = activeTarget();
+  if (!target) return;
+  const { session_id: sessionId } = state.session;
+  const hasProposals = target.markers.some((marker) => marker.proposed_replacement);
+  openPreview({
+    title: `Preview · ${target.filename}`,
+    load: () => api.preview(sessionId, target.doc_id),
+    actions: [
+      { label: "Close", onClick: (close) => close() },
+      ...(hasProposals ? [{
+        label: target.status === "validated" ? "Download" : "Validate & download",
+        icon: "download", primary: true,
+        onClick: async (close) => { if (await validateAndDownload()) close(); },
+      }] : []),
+    ],
+  });
 }
 
 async function fillTarget({ onlyCommented = false } = {}) {
@@ -364,7 +425,7 @@ async function regenerateZone(markerId) {
     replaceMarker(docId, marker);
     state.freshIds.add(markerId);
     const target = state.session.target_docs.find((doc) => doc.doc_id === docId);
-    if (target && target.status === "to_fill") target.status = "in_validation";
+    if (target) target.status = "in_validation";
   } catch (error) {
     reportError(error, "Regeneration failed", () => regenerateZone(markerId));
   } finally {
@@ -440,5 +501,7 @@ $("#new-session").addEventListener("click", newSession);
 $("#load-demo").addEventListener("click", loadDemo);
 $("#empty-demo").addEventListener("click", loadDemo);
 $("#fill-btn").addEventListener("click", () => fillTarget());
+$("#preview-btn").addEventListener("click", openTargetPreview);
+$("#download-btn").addEventListener("click", validateAndDownload);
 loadModelBadge();
 resumeSession();

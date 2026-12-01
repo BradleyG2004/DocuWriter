@@ -1,14 +1,12 @@
 """PDF parsing and reader serialization using PyMuPDF."""
 
-from collections.abc import Iterable
 from pathlib import Path
-import re
 from statistics import median
 from typing import Any
 
 import fitz
 
-from .models import ContextChunk, DocumentBlock, InteractiveMarker, Placeholder
+from .models import ContextChunk, InteractiveMarker, Placeholder
 from .parser import SectionTracker, TAG_PATTERN
 
 

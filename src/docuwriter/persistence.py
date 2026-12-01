@@ -47,11 +47,10 @@ def _marker_from_row(row: sqlite3.Row) -> InteractiveMarker:
     for key in ("bbox", "table_coords"):
         if data.get(key) is not None:
             data[key] = tuple(data[key])
-    extra = {"rag_score": row["rag_score"]} if "rag_score" in _MARKER_FIELDS else {}
     return InteractiveMarker(
         placeholder_id=row["marker_id"], section_path=row["section_path"],
         user_instruction=row["user_instruction"],
-        proposed_replacement=row["proposed_replacement"] or "", **data, **extra,
+        proposed_replacement=row["proposed_replacement"] or "", rag_score=row["rag_score"], **data,
     )
 
 
@@ -113,7 +112,7 @@ class SessionStore:
                 db.execute(
                     "INSERT INTO replacements VALUES (?, ?, ?, ?, ?)",
                     (target.doc_id, marker.marker_id, marker.proposed_replacement,
-                     getattr(marker, "rag_score", None), utc_now()),
+                     marker.rag_score, utc_now()),
                 )
 
     def load(self, session_id: str, root: Path) -> Session | None:

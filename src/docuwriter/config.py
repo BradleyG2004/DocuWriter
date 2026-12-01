@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+from typing import Literal
 
 
 def _env_int(name: str, default: int) -> int:
@@ -13,6 +14,16 @@ def _env_int(name: str, default: int) -> int:
         return int(value)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer") from exc
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -44,6 +55,10 @@ class Settings:
     max_context_chars: int = 6000
     chunk_size_chars: int = 800
     highlight_replacements: bool = True
+    # Normalised BM25 score buckets for the RAG confidence badge
+    # (calibrated on the DAT Cloud demo, see scripts/calibrate_rag.py).
+    rag_high_threshold: float = 0.75
+    rag_low_threshold: float = 0.25
 
     @classmethod
     def from_env(cls, root_dir: Path | None = None) -> "Settings":
@@ -68,4 +83,13 @@ class Settings:
             max_context_chars=_env_int("MAX_CONTEXT_CHARS", cls.max_context_chars),
             chunk_size_chars=_env_int("CHUNK_SIZE_CHARS", cls.chunk_size_chars),
             highlight_replacements=_env_bool("HIGHLIGHT_REPLACEMENTS", True),
+            rag_high_threshold=_env_float("RAG_HIGH_THRESHOLD", cls.rag_high_threshold),
+            rag_low_threshold=_env_float("RAG_LOW_THRESHOLD", cls.rag_low_threshold),
         )
+
+    def rag_confidence(self, score: float) -> Literal["high", "moderate", "low"]:
+        if score >= self.rag_high_threshold:
+            return "high"
+        if score >= self.rag_low_threshold:
+            return "moderate"
+        return "low"

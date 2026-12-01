@@ -52,6 +52,7 @@ services:
     volumes:
       - ./src:/app/src
       - ./tests:/app/tests
+      - ./scripts:/app/scripts
       - ./pyproject.toml:/app/pyproject.toml:ro
     environment:
       - DOCUWRITER_DATA_DIR=/tmp/docuwriter-data

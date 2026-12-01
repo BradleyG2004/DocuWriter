@@ -59,6 +59,11 @@ class InteractiveMarker:
     selected_text: str = ""
     review_comments: list[str] = field(default_factory=list)
     proposed_replacement: str = ""
+    # RAG evidence behind the last proposal: normalised top BM25 score, its
+    # high/moderate/low bucket and the context file of the best chunk.
+    rag_score: float | None = None
+    rag_confidence: Literal["high", "moderate", "low"] | None = None
+    rag_source: str = ""
 
     @property
     def marker_id(self) -> str:

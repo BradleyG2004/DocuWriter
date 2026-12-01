@@ -1,6 +1,8 @@
 """Typed domain models."""
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -57,6 +59,11 @@ class InteractiveMarker:
     selected_text: str = ""
     review_comments: list[str] = field(default_factory=list)
     proposed_replacement: str = ""
+    # RAG evidence behind the last proposal: normalised top BM25 score, its
+    # high/moderate/low bucket and the context file of the best chunk.
+    rag_score: float | None = None
+    rag_confidence: Literal["high", "moderate", "low"] | None = None
+    rag_source: str = ""
 
     @property
     def marker_id(self) -> str:
@@ -95,6 +102,22 @@ class ContextDocumentState:
     preview_excerpt: str = ""
     blocks: list[dict[str, Any]] = field(default_factory=list)
     source_path: str = ""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class Session:
+    """A user workspace: uploaded files live under ``root``, state is persisted in SQLite."""
+
+    session_id: str
+    root: Path
+    context_docs: list[ContextDocumentState] = field(default_factory=list)
+    target_docs: list[TargetDocumentState] = field(default_factory=list)
+    created_at: str = field(default_factory=utc_now)
+    updated_at: str = field(default_factory=utc_now)
 
 
 @dataclass

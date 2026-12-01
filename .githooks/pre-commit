@@ -1,0 +1,13 @@
+#!/bin/sh
+# Lint staged Python files with ruff. Uses a local ruff if present, otherwise the
+# official ruff container image, so contributors need no Python on the host.
+files=$(git diff --cached --name-only --diff-filter=ACM -- '*.py')
+[ -z "$files" ] && exit 0
+if command -v ruff >/dev/null 2>&1; then
+  exec ruff check $files
+fi
+if docker info >/dev/null 2>&1; then
+  MSYS_NO_PATHCONV=1 exec docker run --rm -v "$(pwd):/io" -w /io ghcr.io/astral-sh/ruff:0.6.9 check $files
+fi
+echo "pre-commit: ruff unavailable (no local ruff, Docker daemon not running). Start Docker and retry." >&2
+exit 1

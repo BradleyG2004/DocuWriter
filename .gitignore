@@ -12,3 +12,6 @@ __pycache__/
 /output/*
 !/output/
 !/output/.gitkeep
+/data/
+.ruff_cache/
+*.egg-info/

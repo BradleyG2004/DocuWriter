@@ -7,7 +7,7 @@ import re
 from docx import Document
 from docx.text.paragraph import Paragraph
 
-from .models import ContextChunk, DocumentBlock, InteractiveMarker, Placeholder
+from .models import ContextChunk, InteractiveMarker, Placeholder
 
 TAG_PATTERN = re.compile(r"<here>(.*?)</here>", re.DOTALL)
 

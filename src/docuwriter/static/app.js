@@ -219,6 +219,7 @@ function render() {
   if (!target) return;
   $("#doc-name").textContent = target.filename;
   renderStatusChip(target);
+  updateToolbar(target);
   renderTargetView(target);
 }
 
@@ -282,6 +283,71 @@ async function saveProposal(markerId, text) {
     focusZone($("#paper"), markerId);
   } catch (error) {
     reportError(error, "Could not save your edit", () => saveProposal(markerId, text));
+  }
+}
+
+// ---------- Generation (streamed) ----------
+
+function setProgress({ active = false, indeterminate = false, ratio = 0, label = "" } = {}) {
+  const progress = $("#progress");
+  progress.classList.toggle("is-active", active);
+  progress.classList.toggle("is-indeterminate", active && indeterminate);
+  $("#progress-bar").style.width = active && !indeterminate ? `${Math.round(ratio * 100)}%` : "0";
+  $("#progress-label").textContent = label;
+}
+
+function updateToolbar(target) {
+  const fill = $("#fill-btn");
+  const filled = target.markers.some((marker) => marker.proposed_replacement);
+  fill.disabled = state.busy || !target.markers.length;
+  fill.replaceChildren(state.busy ? h("span", { class: "spinner" }) : icon("sparkles"),
+    h("span", {}, state.busy ? "Filling…" : filled ? "Refill with AI" : "Fill with AI"));
+}
+
+async function fillTarget({ onlyCommented = false } = {}) {
+  const target = activeTarget();
+  if (!target || state.busy) return;
+  const { session_id: sessionId } = state.session;
+  const docId = target.doc_id;
+  let total = 0;
+  let done = 0;
+  state.busy = true;
+  setProgress({ active: true, indeterminate: true, label: "Retrieving context…" });
+  render();
+  try {
+    await api.fillStream(sessionId, docId, { only_commented: onlyCommented }, (event) => {
+      if (event.type === "started") {
+        total = event.total_markers;
+        event.batches.flat().forEach((id) => state.zoneStates.set(id, "queued"));
+        setProgress({ active: true, ratio: 0, label: `0 of ${total} zones` });
+      } else if (event.type === "batch_started") {
+        event.marker_ids.forEach((id) => state.zoneStates.set(id, "pending"));
+        setProgress({ active: true, ratio: done / total,
+          label: `Batch ${event.batch_index}/${event.total_batches} · ${done} of ${total} zones` });
+      } else if (event.type === "batch_completed") {
+        for (const marker of event.markers) {
+          replaceMarker(docId, marker);
+          state.freshIds.add(marker.placeholder_id);
+        }
+        const finished = [...state.zoneStates].filter(([, value]) => value === "pending").map(([id]) => id);
+        finished.forEach((id) => state.zoneStates.delete(id));
+        done += finished.length;
+        setProgress({ active: true, ratio: done / total, label: `${done} of ${total} zones` });
+      } else if (event.type === "done") {
+        const doc = state.session.target_docs.find((item) => item.doc_id === docId);
+        if (doc) doc.status = event.status;
+      }
+      render();
+    });
+    showToast({ variant: "success", title: `${done} zone${done === 1 ? "" : "s"} filled`,
+      message: "Review the highlighted text, then preview or download the document." });
+  } catch (error) {
+    reportError(error, "Generation failed", () => fillTarget({ onlyCommented }));
+  } finally {
+    state.busy = false;
+    state.zoneStates.clear();
+    setProgress();
+    render();
   }
 }
 
@@ -351,4 +417,5 @@ initUploads();
 $("#new-session").addEventListener("click", newSession);
 $("#load-demo").addEventListener("click", loadDemo);
 $("#empty-demo").addEventListener("click", loadDemo);
+$("#fill-btn").addEventListener("click", () => fillTarget());
 resumeSession();

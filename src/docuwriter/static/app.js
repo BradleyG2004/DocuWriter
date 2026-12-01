@@ -98,7 +98,7 @@ async function newSession() {
 }
 
 async function loadDemo() {
-  const button = $("#load-demo");
+  const button = $("#empty-demo");
   button.disabled = true;
   try {
     const payload = await api.createDemo();
@@ -110,6 +110,55 @@ async function loadDemo() {
   } finally {
     button.disabled = false;
   }
+}
+
+// ---------- Template library ----------
+
+async function loadTemplate(template) {
+  try {
+    const payload = await api.createFromTemplate(template.id);
+    applySession(payload, { selectDocId: payload.target_docs[0]?.doc_id });
+    showToast({ variant: "success", title: `${template.title} loaded`,
+      message: `${template.context_files.length} reference document(s) attached. Hit “Fill with AI”.` });
+  } catch (error) {
+    reportError(error, "Could not load the template", () => loadTemplate(template));
+  }
+}
+
+function initLibrary() {
+  const button = $("#library-btn");
+  const menu = $("#library-menu");
+  const close = () => {
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  };
+  button.addEventListener("click", async () => {
+    if (!menu.hidden) return close();
+    try {
+      const templates = await api.templates();
+      menu.replaceChildren(...templates.map((template) => h("li", { role: "none" },
+        h("button", {
+          type: "button", role: "menuitem",
+          onclick: () => { close(); loadTemplate(template); },
+        },
+        h("span", { class: "lib-title" }, template.title),
+        h("span", { class: "lib-desc" }, template.description)))));
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      menu.querySelector("button")?.focus();
+    } catch (error) {
+      reportError(error, "Could not load the template library");
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !event.target.closest("#library")) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden) {
+      close();
+      button.focus();
+    }
+  });
 }
 
 // ---------- Uploads ----------
@@ -516,8 +565,8 @@ initTooltips();
 initThemeToggle($("#theme-toggle"));
 initUploads();
 $("#new-session").addEventListener("click", newSession);
-$("#load-demo").addEventListener("click", loadDemo);
 $("#empty-demo").addEventListener("click", loadDemo);
+initLibrary();
 $("#fill-btn").addEventListener("click", () => fillTarget());
 $("#preview-btn").addEventListener("click", openTargetPreview);
 $("#regen-commented").addEventListener("click", () => fillTarget({ onlyCommented: true }));

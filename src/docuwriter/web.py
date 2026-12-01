@@ -31,6 +31,7 @@ from .models import (
     TargetDocumentState,
 )
 from .parser import load_context_chunks, serialize_document_for_reader
+from .library import get_template, list_templates
 from .persistence import SessionStore
 from .preview import render_preview
 from .retriever import BM25ContextRetriever
@@ -264,6 +265,21 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         for path in context_files:
             _ingest_context(session, path)
         _ingest_target(session, template)
+        return saved(session)
+
+    @app.get("/api/templates")
+    def templates() -> list[dict[str, str | list[str]]]:
+        return [item.to_json() for item in list_templates()]
+
+    @app.post("/api/templates/{template_id}/sessions")
+    def create_session_from_template(template_id: str) -> JsonBody:
+        template = get_template(template_id)
+        if template is None:
+            raise HTTPException(status_code=404, detail="Unknown template")
+        session = new_session()
+        for source in template.context:
+            _ingest_context(session, Path(shutil.copy(source, session.root / "context" / source.name)))
+        _ingest_target(session, Path(shutil.copy(template.template, session.root / "tocomplete" / f"{template_id}.docx")))
         return saved(session)
 
     @app.get("/api/sessions/{session_id}")

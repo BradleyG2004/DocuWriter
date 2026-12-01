@@ -1,0 +1,31 @@
+[
+  {
+    "id": "dat-cloud",
+    "title": "DAT — Cloud platform",
+    "description": "Technical Architecture Document filled from infra specs and a security policy.",
+    "template": "template.docx",
+    "context": [
+      "aws_infrastructure_specs.docx",
+      "security_policy.docx"
+    ]
+  },
+  {
+    "id": "service-agreement",
+    "title": "Service agreement",
+    "description": "Contract with scope, fees, term and an SLA table, filled from a commercial proposal.",
+    "template": "template.docx",
+    "context": [
+      "commercial_proposal.docx"
+    ]
+  },
+  {
+    "id": "product-spec",
+    "title": "Product spec (PRD)",
+    "description": "Product requirements document filled from user research and kick-off notes.",
+    "template": "template.docx",
+    "context": [
+      "kickoff_notes.docx",
+      "user_research.docx"
+    ]
+  }
+]

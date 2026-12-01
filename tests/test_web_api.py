@@ -174,6 +174,16 @@ class WebApiTests(unittest.TestCase):
         self.assertIn('"type": "error"', stream.text)
         self.assertIn("llm_unavailable", stream.text)
 
+    def test_template_library_lists_and_starts_sessions(self) -> None:
+        templates = self.client.get("/api/templates").json()
+        ids = {item["id"] for item in templates}
+        self.assertTrue({"dat-cloud", "service-agreement", "product-spec"} <= ids)
+        session = self.client.post("/api/templates/service-agreement/sessions").json()
+        self.assertEqual(session["target_docs"][0]["filename"], "service-agreement.docx")
+        self.assertGreaterEqual(len(session["target_docs"][0]["markers"]), 7)
+        self.assertEqual([doc["filename"] for doc in session["context_docs"]], ["commercial_proposal.docx"])
+        self.assertEqual(self.client.post("/api/templates/..%2Fschema/sessions").status_code, 404)
+
     def test_llm_config_never_leaks_api_key(self) -> None:
         with patch.dict("os.environ", {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "sk-secret",
                                        "OPENAI_MODEL": "gpt-4o-mini"}):

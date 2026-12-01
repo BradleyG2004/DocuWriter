@@ -13,7 +13,7 @@ readme = "README.md"
 where = ["src"]
 
 [tool.setuptools.package-data]
-docuwriter = ["static/**/*", "schema.sql", "templates/*.docx"]
+docuwriter = ["static/**/*", "schema.sql", "templates/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

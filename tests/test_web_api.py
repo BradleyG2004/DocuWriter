@@ -24,7 +24,29 @@ class FakeProvider:
 
 class WebApiTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.client = TestClient(create_app())
+        self._data = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self._data.name)
+        self.client = TestClient(create_app(self.data_dir))
+
+    def tearDown(self) -> None:
+        self._data.cleanup()
+
+    def test_session_survives_server_restart(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        marker_id = target["markers"][0]["placeholder_id"]
+        self.client.patch(f"/api/sessions/{sid}/targets/{target['doc_id']}/markers/{marker_id}",
+                          json={"proposed_replacement": "Kept across restarts"})
+
+        restarted = TestClient(create_app(self.data_dir))  # fresh process state, same data dir
+        reloaded = restarted.get(f"/api/sessions/{sid}")
+
+        self.assertEqual(reloaded.status_code, 200)
+        body = reloaded.json()
+        self.assertEqual(len(body["context_docs"]), len(session["context_docs"]))
+        markers = body["target_docs"][0]["markers"]
+        self.assertEqual(markers[0]["proposed_replacement"], "Kept across restarts")
+        self.assertTrue((self.data_dir / "sessions" / sid / "tocomplete").is_dir())
 
     def test_demo_session_regenerate_edit_validate_download(self) -> None:
         session = self.client.post("/api/sessions/demo").json()
@@ -119,6 +141,8 @@ class WebApiTests(unittest.TestCase):
                                     files=[("files", ("notes.txt", b"hello", "text/plain"))])
         self.assertEqual(response.status_code, 415)
         self.assertEqual(self.client.get("/api/sessions/does-not-exist").status_code, 404)
+        self.assertEqual(self.client.get("/api/sessions/" + "0" * 32).status_code, 404)
+        self.assertEqual(self.client.get("/api/sessions/..%2F..%2Fetc").status_code, 404)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 """FastAPI application: multi-document sessions for filling templates."""
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
-import tempfile
+import re
+import shutil
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
@@ -24,9 +26,11 @@ from .models import (
     InteractiveMarker,
     Placeholder,
     ReplacementPair,
+    Session,
     TargetDocumentState,
 )
 from .parser import load_context_chunks, serialize_document_for_reader
+from .persistence import SessionStore
 from .retriever import BM25ContextRetriever
 from .writer import (
     apply_interactive_replacements_to_docx,
@@ -39,30 +43,19 @@ SUPPORTED_SUFFIXES = {".docx", ".pdf"}
 JsonBody = dict[str, Any]
 
 
-@dataclass
-class Session:
-    session_id: str
-    root: Path
-    context_docs: list[ContextDocumentState] = field(default_factory=list)
-    target_docs: list[TargetDocumentState] = field(default_factory=list)
-
-    @property
-    def settings(self) -> Settings:
-        """Environment settings with directories pinned to this session's workspace."""
-        return replace(
-            Settings.from_env(self.root),
-            root_dir=self.root,
-            context_dir=self.root / "context",
-            tocomplete_dir=self.root / "tocomplete",
-            output_dir=self.root / "output",
-        )
+SESSION_TTL_DAYS = 30
+SESSION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 
-def _new_workspace(prefix: str) -> Path:
-    root = Path(tempfile.mkdtemp(prefix=prefix))
-    for name in ("context", "tocomplete", "output"):
-        (root / name).mkdir(exist_ok=True)
-    return root
+def _settings(session: Session) -> Settings:
+    """Environment settings with directories pinned to the session's workspace."""
+    root = session.root
+    return replace(Settings.from_env(root), root_dir=root, context_dir=root / "context",
+                   tocomplete_dir=root / "tocomplete", output_dir=root / "output")
+
+
+def _default_data_dir() -> Path:
+    return Path(os.getenv("DOCUWRITER_DATA_DIR", "data")).resolve()
 
 
 def _session_payload(session: Session) -> JsonBody:
@@ -108,7 +101,7 @@ def _check_suffix(filename: str) -> str:
 
 def _ingest_context(session: Session, path: Path) -> None:
     serialized = serialize_document_for_reader(path)
-    chunks = [chunk for chunk in load_context_chunks(path.parent, session.settings.chunk_size_chars)
+    chunks = [chunk for chunk in load_context_chunks(path.parent, _settings(session).chunk_size_chars)
               if chunk.source_file == path.name]
     excerpt = "\n".join(chunk.text for chunk in chunks)
     session.context_docs.append(ContextDocumentState(
@@ -155,7 +148,7 @@ def _render_output(session: Session, target: TargetDocumentState, output: Path) 
     pairs = [ReplacementPair(marker.marker_id, marker.section_path, marker.location_type,
                              marker.raw_tag, marker.proposed_replacement)
              for marker in target.markers if marker.proposed_replacement]
-    highlight = session.settings.highlight_replacements
+    highlight = _settings(session).highlight_replacements
     if source.suffix.lower() == ".docx":
         # Handles both <here> tags and user-drawn markers (selection, insert_after, table cells).
         apply_interactive_replacements_to_docx(source, output, placeholders, pairs, highlight)
@@ -163,25 +156,46 @@ def _render_output(session: Session, target: TargetDocumentState, output: Path) 
         apply_replacements_to_document(source, output, placeholders, pairs, highlight)
 
 
-def create_app() -> FastAPI:
+def create_app(data_dir: Path | None = None) -> FastAPI:
+    """Build the app. Sessions live in ``data_dir`` (default: $DOCUWRITER_DATA_DIR or ./data)."""
     app = FastAPI(title="DocuWriter")
-    sessions: dict[str, Session] = {}
+    data_dir = (data_dir or _default_data_dir()).resolve()
+    sessions_dir = data_dir / "sessions"
+    store = SessionStore(data_dir / "docuwriter.db")
+    sessions: dict[str, Session] = {}  # hot cache; SQLite is the source of truth
     static_dir = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    # TTL garbage collection runs once at boot (no cron needed for a single-node app).
+    for expired_id in store.purge_older_than(SESSION_TTL_DAYS):
+        shutil.rmtree(sessions_dir / expired_id, ignore_errors=True)
 
     @app.exception_handler(LLMError)
     async def llm_error_handler(_: Request, error: LLMError) -> JSONResponse:
         return JSONResponse(status_code=502, content=_llm_error_body(error))
 
     def get_session(session_id: str) -> Session:
-        session = sessions.get(session_id)
+        # The id becomes a directory name: reject anything that is not a uuid4 hex.
+        if not SESSION_ID_PATTERN.fullmatch(session_id):
+            raise HTTPException(status_code=404, detail="Unknown session")
+        session = sessions.get(session_id) or store.load(session_id, sessions_dir / session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Unknown session")
+        sessions[session_id] = session
         return session
 
-    def register(session: Session) -> Session:
-        sessions[session.session_id] = session
+    def new_session() -> Session:
+        session_id = uuid4().hex
+        root = sessions_dir / session_id
+        for name in ("context", "tocomplete", "output"):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        session = Session(session_id, root)
+        sessions[session_id] = session
         return session
+
+    def saved(session: Session) -> JsonBody:
+        store.save(session)
+        return _session_payload(session)
 
     @app.get("/")
     def index() -> FileResponse:
@@ -189,17 +203,16 @@ def create_app() -> FastAPI:
 
     @app.post("/api/sessions")
     def create_session() -> JsonBody:
-        session = register(Session(uuid4().hex, _new_workspace("docuwriter-")))
-        return _session_payload(session)
+        return saved(new_session())
 
     @app.post("/api/sessions/demo")
     def create_demo_session() -> JsonBody:
-        session = register(Session(uuid4().hex, _new_workspace("docuwriter-demo-")))
+        session = new_session()
         template, context_files = build_demo_workspace(session.root)
         for path in context_files:
             _ingest_context(session, path)
         _ingest_target(session, template)
-        return _session_payload(session)
+        return saved(session)
 
     @app.get("/api/sessions/{session_id}")
     def read_session(session_id: str) -> JsonBody:
@@ -213,7 +226,7 @@ def create_app() -> FastAPI:
             path = session.root / "context" / Path(upload.filename or f"context{suffix}").name
             path.write_bytes(await upload.read())
             _ingest_context(session, path)
-        return _session_payload(session)
+        return saved(session)
 
     @app.post("/api/sessions/{session_id}/target-files")
     async def upload_target_files(session_id: str, files: list[UploadFile]) -> JsonBody:
@@ -223,11 +236,12 @@ def create_app() -> FastAPI:
             path = session.root / "tocomplete" / Path(upload.filename or f"target{suffix}").name
             path.write_bytes(await upload.read())
             _ingest_target(session, path)
-        return _session_payload(session)
+        return saved(session)
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/markers")
     def add_marker(session_id: str, doc_id: str, payload: JsonBody) -> JsonBody:
-        target = _find_target(get_session(session_id), doc_id)
+        session = get_session(session_id)
+        target = _find_target(session, doc_id)
         marker = InteractiveMarker(
             str(payload.get("marker_id", payload.get("placeholder_id", uuid4().hex))),
             payload.get("section_path", ""), payload.get("user_instruction", ""),
@@ -239,11 +253,13 @@ def create_app() -> FastAPI:
             payload.get("color", "#FDE047"), payload.get("selected_text", ""),
         )
         target.markers.append(marker)
+        store.save(session)
         return asdict(marker)
 
     @app.patch("/api/sessions/{session_id}/targets/{doc_id}/markers/{marker_id}")
     def patch_marker(session_id: str, doc_id: str, marker_id: str, payload: JsonBody) -> JsonBody:
-        target = _find_target(get_session(session_id), doc_id)
+        session = get_session(session_id)
+        target = _find_target(session, doc_id)
         index = _marker_index(target, marker_id)
         marker = target.markers[index]
         comments = marker.review_comments
@@ -258,12 +274,15 @@ def create_app() -> FastAPI:
             color=str(payload.get("color", marker.color)),
             review_comments=comments,
         )
+        store.save(session)
         return asdict(target.markers[index])
 
     @app.delete("/api/sessions/{session_id}/targets/{doc_id}/markers/{marker_id}")
     def delete_marker(session_id: str, doc_id: str, marker_id: str) -> dict[str, bool]:
-        target = _find_target(get_session(session_id), doc_id)
+        session = get_session(session_id)
+        target = _find_target(session, doc_id)
         target.markers.pop(_marker_index(target, marker_id))
+        store.save(session)
         return {"deleted": True}
 
     def fill(session: Session, target: TargetDocumentState, only_commented: bool = False) -> list[ReplacementPair]:
@@ -271,7 +290,7 @@ def create_app() -> FastAPI:
         target.generated_context_summary = build_document_context_with_ai(target.blocks, context)
         placeholders = [_placeholder(marker, for_llm=True) for marker in target.markers
                         if not only_commented or marker.review_comments]
-        settings = session.settings
+        settings = _settings(session)
         retriever = BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars))
         pairs: list[ReplacementPair] = []
         if placeholders:
@@ -283,6 +302,7 @@ def create_app() -> FastAPI:
         _apply_pairs(target, pairs)
         target.status = "in_validation"
         target.iteration_count += 1
+        store.save(session)
         return pairs
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/fill")
@@ -319,7 +339,7 @@ def create_app() -> FastAPI:
         target = _find_target(session, doc_id)
         index = _marker_index(target, marker_id)
         placeholder = _placeholder(target.markers[index], for_llm=True)
-        settings = session.settings
+        settings = _settings(session)
         retriever = BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars))
         pairs, _ = create_provider(settings).complete_batch(
             retriever.retrieve_for_batch([placeholder], settings.max_context_chars), [placeholder]
@@ -329,6 +349,7 @@ def create_app() -> FastAPI:
         _apply_pairs(target, pairs)
         if target.status == "to_fill":
             target.status = "in_validation"
+        store.save(session)
         return asdict(target.markers[index])
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/validate")
@@ -337,17 +358,20 @@ def create_app() -> FastAPI:
         target = _find_target(session, doc_id)
         if target.status != "in_validation":
             raise HTTPException(status_code=409, detail="Target must be filled before validation")
-        output = session.settings.output_dir / f"completed_{target.filename}"
+        output = _settings(session).output_dir / f"completed_{target.filename}"
         _render_output(session, target, output)
         target.status = "validated"
         target.output_path = str(output)
+        store.save(session)
         return {"status": target.status,
                 "download_url": f"/api/sessions/{session_id}/targets/{doc_id}/download"}
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/reopen")
     def reopen_target(session_id: str, doc_id: str) -> dict[str, str]:
-        target = _find_target(get_session(session_id), doc_id)
+        session = get_session(session_id)
+        target = _find_target(session, doc_id)
         target.status = "in_validation"
+        store.save(session)
         return {"status": target.status}
 
     @app.get("/api/sessions/{session_id}/targets/{doc_id}/download")
@@ -362,7 +386,7 @@ def create_app() -> FastAPI:
         """Re-export the source with every marker written back as a <here> tag (reusable template)."""
         session = get_session(session_id)
         target = _find_target(session, doc_id)
-        output = session.settings.output_dir / f"tagged_{target.filename}"
+        output = _settings(session).output_dir / f"tagged_{target.filename}"
         export_tagged_template_document(Path(target.source_path), output, target.markers)
         return FileResponse(output, filename=output.name)
 

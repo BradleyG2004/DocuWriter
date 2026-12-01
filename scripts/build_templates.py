@@ -124,8 +124,69 @@ def build_product_spec(root: Path) -> dict[str, object]:
             "description": "Product requirements document filled from user research and kick-off notes."}
 
 
+def build_purchase_order(root: Path) -> dict[str, object]:
+    # All people, companies and identifiers below are fictitious.
+    item_rows = [["Item", "Quantity", "Unit price (EUR, excl. VAT)", "Line total (EUR, excl. VAT)"]]
+    for line in range(1, 5):
+        item_rows.append([f"<here>Reference and description of line {line} of the order request</here>",
+                          f"<here>Quantity of line {line}</here>",
+                          f"<here>Unit price of line {line}</here>",
+                          f"<here>Line total of line {line}</here>"])
+    _doc("Purchase Order", [
+        ("p", "PO number: <here>Purchase order number</here> · Date: <here>Order date</here>"),
+        ("h2", "1. Buyer"),
+        ("p", "Name: <here>Full name and job title of the buyer</here>"),
+        ("p", "Company: <here>Company name and VAT number</here>"),
+        ("p", "Contact: <here>Email address and phone number of the buyer</here>"),
+        ("p", "Billing address: <here>Billing address of the buyer</here>"),
+        ("h2", "2. Delivery"),
+        ("p", "Delivery address: <here>Delivery address and opening hours</here>"),
+        ("p", "Requested delivery date: <here>Requested delivery date</here>"),
+        ("h2", "3. Ordered items"),
+    ], root / "template.docx", table=item_rows)
+    # Totals and terms follow the table.
+    document = Document(root / "template.docx")
+    document.add_heading("4. Totals & payment", level=2)
+    document.add_paragraph("Subtotal (excl. VAT): <here>Subtotal excluding VAT</here>")
+    document.add_paragraph("VAT (20%): <here>VAT amount</here>")
+    document.add_paragraph("Total (incl. VAT): <here>Total including VAT</here>")
+    document.add_paragraph("Payment terms: <here>Payment terms and method</here>")
+    document.save(root / "template.docx")
+
+    _doc("Customer profile — Claire Martin", [
+        ("p", "Full name: Claire Martin. Job title: Procurement Manager at Atelier Lumen SAS."),
+        ("p", "Company: Atelier Lumen SAS, interior lighting design studio. VAT number: FR 12 345678901. "
+              "Customer ID: CUST-0427."),
+        ("p", "Email: claire.martin@atelier-lumen.example. Phone: +33 1 23 45 67 89."),
+        ("p", "Billing address: Atelier Lumen SAS, 18 rue des Artisans, 69002 Lyon, France."),
+        ("p", "Delivery address: Atelier Lumen workshop, 5 impasse des Verriers, 69007 Lyon, France. "
+              "Deliveries accepted Monday to Friday, 8:30 to 17:00."),
+        ("p", "Preferences: requested delivery date 20 February 2027; payment by bank transfer."),
+    ], root / "context" / "customer_profile.docx")
+
+    _doc("Invoice items — order request #2027-031", [
+        ("p", "Order request 2027-031 dated 3 February 2027, sent by Claire Martin (Atelier Lumen SAS). "
+              "Purchase order number to issue: PO-2027-0031."),
+        ("p", "Prices are in euros, excluding VAT. VAT rate: 20%."),
+    ], root / "context" / "invoice_items.docx", table=[
+        ["Line", "Reference", "Description", "Quantity", "Unit price", "Line total"],
+        ["Line 1", "LMP-220", "Brass pendant lamp, 220 mm", "12", "145.00", "1,740.00"],
+        ["Line 2", "LED-E27-8W", "Warm white LED bulb E27, 8 W", "40", "6.50", "260.00"],
+        ["Line 3", "CBL-TXT-5M", "Textile cable, black, 5 m roll", "6", "18.90", "113.40"],
+        ["Line 4", "DIM-RT-01", "Rotary wall dimmer, 300 W", "8", "34.00", "272.00"],
+    ])
+    document = Document(root / "context" / "invoice_items.docx")
+    document.add_paragraph("Subtotal excluding VAT: EUR 2,385.40. VAT (20%): EUR 477.08. "
+                           "Total including VAT: EUR 2,862.48.")
+    document.add_paragraph("Payment terms: 30 days from invoice date, by bank transfer "
+                           "(IBAN FR76 0000 0000 0000 0000 0000 000, fictitious).")
+    document.save(root / "context" / "invoice_items.docx")
+    return {"title": "Purchase order",
+            "description": "Order form filled from a customer profile and a list of invoice items."}
+
+
 BUILDERS = {"dat-cloud": build_dat_cloud, "service-agreement": build_service_agreement,
-            "product-spec": build_product_spec}
+            "product-spec": build_product_spec, "purchase-order": build_purchase_order}
 
 
 def main() -> None:

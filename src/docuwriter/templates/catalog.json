@@ -27,5 +27,15 @@
       "kickoff_notes.docx",
       "user_research.docx"
     ]
+  },
+  {
+    "id": "purchase-order",
+    "title": "Purchase order",
+    "description": "Order form filled from a customer profile and a list of invoice items.",
+    "template": "template.docx",
+    "context": [
+      "customer_profile.docx",
+      "invoice_items.docx"
+    ]
   }
 ]

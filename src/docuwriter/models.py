@@ -1,6 +1,8 @@
 """Typed domain models."""
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -95,6 +97,22 @@ class ContextDocumentState:
     preview_excerpt: str = ""
     blocks: list[dict[str, Any]] = field(default_factory=list)
     source_path: str = ""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class Session:
+    """A user workspace: uploaded files live under ``root``, state is persisted in SQLite."""
+
+    session_id: str
+    root: Path
+    context_docs: list[ContextDocumentState] = field(default_factory=list)
+    target_docs: list[TargetDocumentState] = field(default_factory=list)
+    created_at: str = field(default_factory=utc_now)
+    updated_at: str = field(default_factory=utc_now)
 
 
 @dataclass

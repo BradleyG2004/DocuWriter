@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from docx import Document
 from docx.enum.text import WD_COLOR_INDEX
-from fastapi.testclient import TestClient
 import fitz
 
 from docuwriter.config import Settings
@@ -15,7 +14,6 @@ from docuwriter.parser import load_context_chunks, parse_target_docx
 from docuwriter.pdf_parser import load_pdf_context_chunks, parse_target_pdf
 from docuwriter.retriever import BM25ContextRetriever
 from docuwriter.pdf_writer import apply_replacements_to_pdf
-from docuwriter.web import app
 from docuwriter.writer import (
     apply_interactive_replacements_to_docx,
     apply_replacements_to_docx,
@@ -32,17 +30,6 @@ class FakeResponse:
 
     def json(self) -> dict[str, str]:
         return {"response": self.content}
-
-
-class FakeProvider:
-    def complete_batch(self, context_text, batch):
-        return [
-            ReplacementPair(
-                item.placeholder_id, item.section_path, item.location_type,
-                item.raw_tag, f"Généré pour {item.original_hint}"
-            )
-            for item in batch
-        ], True
 
 
 class DocuWriterTests(unittest.TestCase):
@@ -224,34 +211,6 @@ class DocuWriterTests(unittest.TestCase):
             self.assertTrue(replacement.bold)
             self.assertEqual(replacement.font.name, "Arial")
 
-    def test_demo_session_and_single_marker_regeneration(self) -> None:
-        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
-            client = TestClient(app)
-            session_response = client.post("/api/sessions/demo")
-            self.assertEqual(session_response.status_code, 200)
-            session = session_response.json()
-            marker = session["markers"][0]
-            regenerated = client.post(
-                f"/api/sessions/{session['session_id']}/regenerate-marker",
-                json={"marker": marker, "provider": "ollama", "model": "llama3.1"},
-            )
-            self.assertEqual(regenerated.status_code, 200)
-            replacement = regenerated.json()
-            replacement["proposed_replacement"] = "Texte édité manuellement"
-            exported = client.post(
-                f"/api/sessions/{session['session_id']}/export-final",
-                json={
-                    "markers": session["markers"],
-                    "replacements": [replacement],
-                    "highlight": True,
-                },
-            )
-            self.assertEqual(exported.status_code, 200)
-            self.assertIn("docx_url", exported.json())
-            downloaded = client.get(exported.json()["docx_url"])
-            self.assertEqual(downloaded.status_code, 200)
-            self.assertIn(b"word/document.xml", downloaded.content)
-
     def test_load_pdf_context_chunks_with_page_numbers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "context.pdf"
@@ -289,42 +248,6 @@ class DocuWriterTests(unittest.TestCase):
             result.close()
             self.assertNotIn("<here>", text)
             self.assertIn("Architecture conteneurisée TLS", text)
-
-    def test_fastapi_pdf_interactive_workflow(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            pdf_path = Path(directory) / "plain.pdf"
-            document = fitz.open()
-            document.new_page().insert_text((50, 50), "PDF sans balise", fontsize=11)
-            document.save(pdf_path)
-            document.close()
-            client = TestClient(app)
-            with pdf_path.open("rb") as handle:
-                session_response = client.post(
-                    "/api/sessions",
-                    files={"target_file": ("plain.pdf", handle, "application/pdf")},
-                )
-            self.assertEqual(session_response.status_code, 200)
-            session = session_response.json()
-            marker_response = client.post(
-                f"/api/sessions/{session['session_id']}/markers",
-                json={"page_number": 1, "bbox": [40, 35, 180, 60],
-                      "original_hint": "Ajouter une description"},
-            )
-            self.assertEqual(marker_response.status_code, 200)
-            marker = marker_response.json()
-            export_response = client.post(
-                f"/api/sessions/{session['session_id']}/export-final",
-                json={"markers": [marker], "replacements": [{
-                    "placeholder_id": marker["placeholder_id"],
-                    "proposed_replacement": "Contenu PDF ajouté",
-                }]},
-            )
-            self.assertEqual(export_response.status_code, 200)
-            downloaded = client.get(export_response.json()["document_url"])
-            self.assertEqual(downloaded.status_code, 200)
-            result = fitz.open(stream=downloaded.content, filetype="pdf")
-            self.assertIn("Contenu PDF ajouté", result[0].get_text())
-            result.close()
 
 
 if __name__ == "__main__":

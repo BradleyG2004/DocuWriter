@@ -1,0 +1,105 @@
+from io import BytesIO
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from docx import Document
+from fastapi.testclient import TestClient
+import fitz
+
+from docuwriter.models import Placeholder, ReplacementPair
+from docuwriter.web import create_app
+
+
+class FakeProvider:
+    def complete_batch(self, context_text: str, batch: list[Placeholder]) -> tuple[list[ReplacementPair], bool]:
+        return [
+            ReplacementPair(item.placeholder_id, item.section_path, item.location_type,
+                            item.raw_tag, f"Generated for {item.original_hint}")
+            for item in batch
+        ], True
+
+
+class WebApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(create_app())
+
+    def test_demo_session_regenerate_edit_validate_download(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        self.assertGreaterEqual(len(session["context_docs"]), 2)
+        target = session["target_docs"][0]
+        self.assertGreaterEqual(len(target["markers"]), 3)
+        sid, doc_id = session["session_id"], target["doc_id"]
+        marker_id = target["markers"][0]["placeholder_id"]
+
+        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
+            regenerated = self.client.post(
+                f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker_id}/regenerate")
+        self.assertEqual(regenerated.status_code, 200)
+        self.assertTrue(regenerated.json()["proposed_replacement"].startswith("Generated for"))
+
+        edited = self.client.patch(f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker_id}",
+                                   json={"proposed_replacement": "Manually edited text"})
+        self.assertEqual(edited.json()["proposed_replacement"], "Manually edited text")
+
+        validated = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/validate")
+        self.assertEqual(validated.status_code, 200)
+        downloaded = self.client.get(validated.json()["download_url"])
+        self.assertEqual(downloaded.status_code, 200)
+        text = "\n".join(p.text for p in Document(BytesIO(downloaded.content)).paragraphs)
+        self.assertIn("Manually edited text", text)
+
+    def test_fill_passes_review_comments_to_the_model(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        doc_id, marker_id = target["doc_id"], target["markers"][0]["placeholder_id"]
+        self.client.patch(f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker_id}",
+                          json={"review_comment": "Mention Kubernetes"})
+        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
+            filled = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/fill",
+                                      json={"only_commented": True}).json()
+        self.assertEqual(len(filled["replacements"]), 1)
+        self.assertIn("Mention Kubernetes", filled["replacements"][0]["proposed_replacement"])
+
+    def test_pdf_target_with_user_drawn_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "plain.pdf"
+            document = fitz.open()
+            document.new_page().insert_text((50, 50), "PDF without tags", fontsize=11)
+            document.save(pdf_path)
+            document.close()
+            sid = self.client.post("/api/sessions").json()["session_id"]
+            with pdf_path.open("rb") as handle:
+                session = self.client.post(
+                    f"/api/sessions/{sid}/target-files",
+                    files=[("files", ("plain.pdf", handle, "application/pdf"))],
+                ).json()
+        doc_id = session["target_docs"][0]["doc_id"]
+        marker = self.client.post(
+            f"/api/sessions/{sid}/targets/{doc_id}/markers",
+            json={"page_number": 1, "bbox": [40, 35, 180, 60], "location_type": "pdf",
+                  "mode": "replace", "user_instruction": "Add a description"},
+        ).json()
+        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
+            self.client.post(
+                f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker['placeholder_id']}/regenerate")
+        self.client.patch(f"/api/sessions/{sid}/targets/{doc_id}/markers/{marker['placeholder_id']}",
+                          json={"proposed_replacement": "PDF content added"})
+        validated = self.client.post(f"/api/sessions/{sid}/targets/{doc_id}/validate")
+        self.assertEqual(validated.status_code, 200)
+        downloaded = self.client.get(validated.json()["download_url"])
+        result = fitz.open(stream=downloaded.content, filetype="pdf")
+        self.assertIn("PDF content added", result[0].get_text())
+        result.close()
+
+    def test_rejects_unsupported_upload_and_unknown_session(self) -> None:
+        sid = self.client.post("/api/sessions").json()["session_id"]
+        response = self.client.post(f"/api/sessions/{sid}/target-files",
+                                    files=[("files", ("notes.txt", b"hello", "text/plain"))])
+        self.assertEqual(response.status_code, 415)
+        self.assertEqual(self.client.get("/api/sessions/does-not-exist").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

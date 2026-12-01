@@ -6,6 +6,7 @@ Used to calibrate RAG_HIGH_THRESHOLD / RAG_LOW_THRESHOLD:
 """
 
 from pathlib import Path
+import re
 import tempfile
 
 from docuwriter.config import Settings
@@ -23,8 +24,9 @@ def main() -> None:
         for placeholder in parse_target_document(template):
             score, chunk = retriever.confidence(placeholder)
             source = f"{chunk.source_file}#{chunk.chunk_index}" if chunk else "-"
+            section = re.split(r"\s+[/>]\s+", placeholder.section_path)[-1]
             print(f"{score:6.2f}  {settings.rag_confidence(score):<9} {source:<32} "
-                  f"{placeholder.section_path.split('>')[-1].strip()}: {placeholder.original_hint[:50]}")
+                  f"{section}: {placeholder.original_hint[:50]}")
     print(f"\nthresholds: high >= {settings.rag_high_threshold}, low < {settings.rag_low_threshold}")
 
 

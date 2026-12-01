@@ -34,7 +34,7 @@ class RagConfidenceTests(unittest.TestCase):
     def test_only_deepest_section_title_counts(self) -> None:
         # "platform" in the document title must not inflate every zone's score.
         retriever = BM25ContextRetriever(CHUNKS)
-        score, _ = retriever.confidence(_zone("Cloud Platform > Disaster recovery", "RTO targets"))
+        score, _ = retriever.confidence(_zone("1 Cloud Platform / 1.1 Disaster recovery", "RTO targets"))
         self.assertEqual(score, 0.0)
 
     def test_empty_context_or_query(self) -> None:

@@ -55,10 +55,11 @@ class Settings:
     max_context_chars: int = 6000
     chunk_size_chars: int = 800
     highlight_replacements: bool = True
-    # Normalised BM25 score buckets for the RAG confidence badge
-    # (calibrated on the DAT Cloud demo, see scripts/calibrate_rag.py).
-    rag_high_threshold: float = 0.75
-    rag_low_threshold: float = 0.25
+    # Normalised BM25 score buckets for the RAG confidence badge, calibrated on the
+    # DAT Cloud demo (scripts/calibrate_rag.py): zones whose wording appears in the
+    # context score 0.7-0.9, partially covered ones 0.2-0.5, absent topics < 0.17.
+    rag_high_threshold: float = 0.65
+    rag_low_threshold: float = 0.18
 
     @classmethod
     def from_env(cls, root_dir: Path | None = None) -> "Settings":

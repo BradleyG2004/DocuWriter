@@ -61,7 +61,7 @@ class BM25ContextRetriever:
         descriptions; roughly, it is the average evidence per query term found in
         the single best context chunk. Returns the score and that chunk.
         """
-        section = placeholder.section_path.split(">")[-1]
+        section = re.split(r"\s+[/>]\s+", placeholder.section_path)[-1]  # parser joins titles with " / "
         query = _content_terms(f"{section} {placeholder.original_hint}")
         if not query or not self.chunks:
             return 0.0, None

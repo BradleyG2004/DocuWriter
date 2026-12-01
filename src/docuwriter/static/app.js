@@ -239,7 +239,20 @@ function renderZonesPanel(target) {
     onSelect: (id) => selectZone(id === state.activeZoneId ? null : id, { scroll: true }),
     onSaveProposal: saveProposal,
     onRegenerate: regenerateZone,
+    onComment: addComment,
   });
+}
+
+async function addComment(markerId, text) {
+  const { session_id: sessionId } = state.session;
+  const docId = state.activeDocId;
+  try {
+    replaceMarker(docId, await api.patchMarker(sessionId, docId, markerId, { review_comment: text }));
+    render();
+    $(`#comment-${CSS.escape(markerId)}`)?.focus();
+  } catch (error) {
+    reportError(error, "Could not save the comment", () => addComment(markerId, text));
+  }
 }
 
 function renderTargetView(target) {
@@ -317,6 +330,11 @@ function updateToolbar(target) {
   download.title = filled ? "" : "Fill at least one zone first";
   $("#download-btn span").textContent = target.status === "validated" ? "Download" : "Validate & download";
   $("#preview-btn").disabled = state.busy;
+  const commented = target.markers.filter((marker) => marker.review_comments.length).length;
+  const regen = $("#regen-commented");
+  regen.hidden = !commented;
+  regen.disabled = state.busy;
+  $("#regen-commented span").textContent = `Regenerate commented (${commented})`;
 }
 
 // ---------- Preview, validation & download ----------
@@ -502,6 +520,7 @@ $("#load-demo").addEventListener("click", loadDemo);
 $("#empty-demo").addEventListener("click", loadDemo);
 $("#fill-btn").addEventListener("click", () => fillTarget());
 $("#preview-btn").addEventListener("click", openTargetPreview);
+$("#regen-commented").addEventListener("click", () => fillTarget({ onlyCommented: true }));
 $("#download-btn").addEventListener("click", validateAndDownload);
 loadModelBadge();
 resumeSession();

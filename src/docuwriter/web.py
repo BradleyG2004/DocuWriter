@@ -175,6 +175,7 @@ def _run_batch(job: FillJob, target: TargetDocumentState, marker_ids: list[str])
         target.markers[index] = replace(
             marker, proposed_replacement=proposals[marker.marker_id], rag_score=round(score, 3),
             rag_confidence=job.settings.rag_confidence(score), rag_source=chunk.source_file if chunk else "",
+            review_comments=[],  # the feedback was sent with this generation: it is now resolved
         )
         updated.append(target.markers[index])
     return updated

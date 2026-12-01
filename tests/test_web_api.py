@@ -102,6 +102,7 @@ class WebApiTests(unittest.TestCase):
                                       json={"only_commented": True}).json()
         self.assertEqual(len(filled["replacements"]), 1)
         self.assertIn("Mention Kubernetes", filled["replacements"][0]["proposed_replacement"])
+        self.assertEqual(filled["markers"][0]["review_comments"], [])  # applied feedback is resolved
 
     def test_pdf_target_with_user_drawn_marker(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

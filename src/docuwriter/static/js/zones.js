@@ -34,11 +34,30 @@ function zoneDetail(marker, handlers) {
   proposal.value = marker.proposed_replacement;
   proposal.addEventListener("change", () => handlers.onSaveProposal(marker.placeholder_id, proposal.value));
 
+  const commentInput = h("input", {
+    class: "input", id: `comment-${marker.placeholder_id}`, maxlength: "500",
+    placeholder: "e.g. Mention the Multi-AZ setup",
+  });
+  const commentForm = h("form", { class: "comment-form" },
+    commentInput,
+    h("button", { class: "btn btn-sm", type: "submit" }, icon("message"), "Add"));
+  commentForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = commentInput.value.trim();
+    if (text) handlers.onComment(marker.placeholder_id, text);
+  });
+
   return h("div", { class: "zone-detail" },
     h("div", {},
       h("label", { class: "field-label", for: proposal.id }, "Proposed text"),
       proposal),
     sourceLine(marker),
+    h("div", {},
+      h("label", { class: "field-label", for: commentInput.id }, "Review feedback for the model"),
+      marker.review_comments.length
+        ? h("ul", { class: "comment-list" }, marker.review_comments.map((comment) => h("li", {}, comment)))
+        : null,
+      commentForm),
     h("div", { class: "zone-detail-actions" },
       h("button", {
         class: "btn btn-sm", type: "button", disabled: handlers.busy,
@@ -73,7 +92,10 @@ export function renderZoneList(list, target, handlers) {
     h("span", { class: "zone-state", "aria-hidden": "true" }),
     h("span", { class: "zone-name" }, zoneName(marker, index)),
     h("span", { class: "zone-hint" }, zoneHint(marker)),
-    h("span", { class: "zone-badges" }, confidenceBadge(marker)),
+    h("span", { class: "zone-badges" }, confidenceBadge(marker),
+      marker.review_comments.length
+        ? h("span", { class: "chip chip-accent" }, icon("message"), String(marker.review_comments.length))
+        : null),
     ),
     active ? zoneDetail(marker, handlers) : null);
   }));

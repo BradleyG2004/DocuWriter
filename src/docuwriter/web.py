@@ -32,6 +32,7 @@ from .models import (
 )
 from .parser import load_context_chunks, serialize_document_for_reader
 from .persistence import SessionStore
+from .preview import render_preview
 from .retriever import BM25ContextRetriever
 from .writer import (
     apply_interactive_replacements_to_docx,
@@ -432,6 +433,21 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if target.status != "validated" or not Path(target.output_path).is_file():
             raise HTTPException(status_code=403, detail="Document is not validated")
         return FileResponse(target.output_path, filename=f"completed_{target.filename}")
+
+    @app.get("/api/sessions/{session_id}/targets/{doc_id}/preview")
+    def preview_target(session_id: str, doc_id: str) -> JsonBody:
+        """Render the document as it would be downloaded, with the current proposals applied.
+
+        DOCX -> {"format": "html", "html"}; PDF -> {"format": "images", "pages": [data URIs]}.
+        """
+        session = get_session(session_id)
+        target = _find_target(session, doc_id)
+        if target.status == "validated" and Path(target.output_path).is_file():
+            rendered = Path(target.output_path)
+        else:
+            rendered = _settings(session).output_dir / f"preview_{target.filename}"
+            _render_output(session, target, rendered)
+        return {"filename": target.filename, "status": target.status, **render_preview(rendered)}
 
     @app.get("/api/sessions/{session_id}/targets/{doc_id}/tagged-template")
     def download_tagged_template(session_id: str, doc_id: str) -> FileResponse:

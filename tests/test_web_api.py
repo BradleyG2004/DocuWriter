@@ -156,6 +156,42 @@ class WebApiTests(unittest.TestCase):
         self.assertIn('"type": "error"', stream.text)
         self.assertIn("llm_unavailable", stream.text)
 
+    def test_llm_config_never_leaks_api_key(self) -> None:
+        with patch.dict("os.environ", {"LLM_PROVIDER": "openai", "OPENAI_API_KEY": "sk-secret",
+                                       "OPENAI_MODEL": "gpt-4o-mini"}):
+            body = self.client.get("/api/config/llm").json()
+        self.assertEqual((body["provider"], body["model"]), ("openai", "gpt-4o-mini"))
+        self.assertNotIn("sk-secret", json.dumps(body))
+
+    def test_docx_preview_shows_current_proposals(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        marker_id = target["markers"][0]["placeholder_id"]
+        self.client.patch(f"/api/sessions/{sid}/targets/{target['doc_id']}/markers/{marker_id}",
+                          json={"proposed_replacement": "Previewed proposal"})
+        preview = self.client.get(f"/api/sessions/{sid}/targets/{target['doc_id']}/preview").json()
+        self.assertEqual(preview["format"], "html")
+        self.assertIn("Previewed proposal", preview["html"])
+        self.assertIn("<table", preview["html"])
+
+    def test_pdf_preview_returns_page_images(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "two_pages.pdf"
+            document = fitz.open()
+            document.new_page().insert_text((50, 50), "Page one", fontsize=11)
+            document.new_page().insert_text((50, 50), "Page two", fontsize=11)
+            document.save(pdf_path)
+            document.close()
+            sid = self.client.post("/api/sessions").json()["session_id"]
+            with pdf_path.open("rb") as handle:
+                session = self.client.post(f"/api/sessions/{sid}/target-files",
+                                           files=[("files", ("two_pages.pdf", handle, "application/pdf"))]).json()
+        doc_id = session["target_docs"][0]["doc_id"]
+        preview = self.client.get(f"/api/sessions/{sid}/targets/{doc_id}/preview").json()
+        self.assertEqual(preview["format"], "images")
+        self.assertEqual(preview["total_pages"], 2)
+        self.assertTrue(preview["pages"][0].startswith("data:image/png;base64,"))
+
     def test_rejects_unsupported_upload_and_unknown_session(self) -> None:
         sid = self.client.post("/api/sessions").json()["session_id"]
         response = self.client.post(f"/api/sessions/{sid}/target-files",

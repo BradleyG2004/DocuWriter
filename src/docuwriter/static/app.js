@@ -1,6 +1,7 @@
 // DocuWriter UI entry point (vanilla ES modules, no build step).
 import { api, ApiError } from "./js/api.js";
 import { $, $$, h, icon } from "./js/dom.js";
+import { initThemeToggle } from "./js/theme.js";
 import { showToast } from "./js/toast.js";
 import { initTooltips } from "./js/tooltip.js";
 import { focusZone, renderDocument } from "./js/viewer.js";
@@ -433,6 +434,7 @@ function initDragHints() {
 initCollapsibles();
 initDragHints();
 initTooltips();
+initThemeToggle($("#theme-toggle"));
 initUploads();
 $("#new-session").addEventListener("click", newSession);
 $("#load-demo").addEventListener("click", loadDemo);

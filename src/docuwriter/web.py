@@ -1,6 +1,6 @@
 """FastAPI application: multi-document sessions for filling templates."""
 
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -132,13 +133,50 @@ def _marker_index(target: TargetDocumentState, marker_id: str) -> int:
     return index
 
 
-def _apply_pairs(target: TargetDocumentState, pairs: list[ReplacementPair]) -> None:
-    by_id = {pair.placeholder_id: pair for pair in pairs}
-    target.markers = [
-        replace(marker, proposed_replacement=by_id[marker.marker_id].proposed_replacement)
-        if marker.marker_id in by_id else marker
-        for marker in target.markers
-    ]
+@dataclass(frozen=True)
+class FillJob:
+    """Everything needed to fill a target batch by batch."""
+
+    settings: Settings
+    retriever: BM25ContextRetriever
+    summary: str
+    batches: list[list[str]]  # marker ids, in document order
+
+
+def _plan_fill(session: Session, target: TargetDocumentState, marker_ids: list[str]) -> FillJob:
+    settings = _settings(session)
+    context = "\n".join(item.preview_excerpt for item in session.context_docs)
+    target.generated_context_summary = build_document_context_with_ai(target.blocks, context)
+    size = max(1, settings.batch_size)
+    return FillJob(
+        settings,
+        BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars)),
+        target.generated_context_summary,
+        [marker_ids[start:start + size] for start in range(0, len(marker_ids), size)],
+    )
+
+
+def _run_batch(job: FillJob, target: TargetDocumentState, marker_ids: list[str]) -> list[InteractiveMarker]:
+    """Ask the model for one batch; return the markers that received a proposal."""
+    wanted = set(marker_ids)
+    markers = [marker for marker in target.markers if marker.marker_id in wanted]
+    placeholders = [_placeholder(marker, for_llm=True) for marker in markers]
+    if not placeholders:
+        return []
+    context = job.summary + "\n" + job.retriever.retrieve_for_batch(placeholders, job.settings.max_context_chars)
+    pairs, _ = create_provider(job.settings).complete_batch(context, placeholders)
+    proposals = {pair.placeholder_id: pair.proposed_replacement for pair in pairs}
+    updated: list[InteractiveMarker] = []
+    for index, marker in enumerate(target.markers):
+        if marker.marker_id not in proposals:
+            continue
+        score, chunk = job.retriever.confidence(_placeholder(marker))
+        target.markers[index] = replace(
+            marker, proposed_replacement=proposals[marker.marker_id], rag_score=round(score, 3),
+            rag_confidence=job.settings.rag_confidence(score), rag_source=chunk.source_file if chunk else "",
+        )
+        updated.append(target.markers[index])
+    return updated
 
 
 def _render_output(session: Session, target: TargetDocumentState, output: Path) -> None:
@@ -285,71 +323,73 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         store.save(session)
         return {"deleted": True}
 
-    def fill(session: Session, target: TargetDocumentState, only_commented: bool = False) -> list[ReplacementPair]:
-        context = "\n".join(item.preview_excerpt for item in session.context_docs)
-        target.generated_context_summary = build_document_context_with_ai(target.blocks, context)
-        placeholders = [_placeholder(marker, for_llm=True) for marker in target.markers
-                        if not only_commented or marker.review_comments]
-        settings = _settings(session)
-        retriever = BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars))
-        pairs: list[ReplacementPair] = []
-        if placeholders:
-            pairs, _ = create_provider(settings).complete_batch(
-                target.generated_context_summary + "\n" +
-                retriever.retrieve_for_batch(placeholders, settings.max_context_chars),
-                placeholders,
-            )
-        _apply_pairs(target, pairs)
+    def run_batch(session: Session, target: TargetDocumentState, job: FillJob,
+                  marker_ids: list[str]) -> list[InteractiveMarker]:
+        """Fill one batch of zones, attach RAG confidence and persist. Blocking (LLM call)."""
+        updated = _run_batch(job, target, marker_ids)
+        store.save(session)
+        return updated
+
+    def finish_fill(session: Session, target: TargetDocumentState) -> None:
         target.status = "in_validation"
         target.iteration_count += 1
         store.save(session)
-        return pairs
+
+    def _selected_ids(target: TargetDocumentState, payload: JsonBody | None) -> list[str]:
+        only_commented = bool((payload or {}).get("only_commented"))
+        return [m.marker_id for m in target.markers if not only_commented or m.review_comments]
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/fill")
     def fill_target(session_id: str, doc_id: str, payload: JsonBody | None = None) -> JsonBody:
         session = get_session(session_id)
         target = _find_target(session, doc_id)
-        pairs = fill(session, target, bool((payload or {}).get("only_commented")))
+        job = _plan_fill(session, target, _selected_ids(target, payload))
+        markers = [marker for batch in job.batches for marker in run_batch(session, target, job, batch)]
+        finish_fill(session, target)
         return {"status": target.status, "iteration_count": target.iteration_count,
                 "generated_context_summary": target.generated_context_summary,
-                "replacements": [asdict(pair) for pair in pairs]}
+                "markers": [asdict(marker) for marker in markers],
+                "replacements": [{"placeholder_id": m.marker_id, "proposed_replacement": m.proposed_replacement}
+                                 for m in markers if m.proposed_replacement]}
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/fill-stream")
     async def fill_target_stream(session_id: str, doc_id: str,
                                  payload: JsonBody | None = None) -> StreamingResponse:
         session = get_session(session_id)
         target = _find_target(session, doc_id)
+        job = _plan_fill(session, target, _selected_ids(target, payload))
 
         async def events() -> AsyncIterator[str]:
-            yield _sse({"type": "started", "total_markers": len(target.markers)})
-            try:
-                pairs = fill(session, target, bool((payload or {}).get("only_commented")))
-            except LLMError as error:
-                # Headers (200) are already sent once streaming starts: report in-band.
-                yield _sse({"type": "error", **_llm_error_body(error)})
-                return
-            yield _sse({"type": "batch_completed", "replacements": [asdict(p) for p in pairs]})
+            total = len(job.batches)
+            yield _sse({"type": "started", "total_batches": total,
+                        "total_markers": sum(map(len, job.batches)), "batches": job.batches})
+            for index, batch in enumerate(job.batches, 1):
+                yield _sse({"type": "batch_started", "batch_index": index, "total_batches": total,
+                            "marker_ids": batch})
+                try:
+                    markers = await run_in_threadpool(run_batch, session, target, job, batch)
+                except LLMError as error:
+                    # Headers (200) are already sent once streaming starts: report in-band.
+                    yield _sse({"type": "error", "batch_index": index, **_llm_error_body(error)})
+                    return
+                yield _sse({"type": "batch_completed", "batch_index": index, "total_batches": total,
+                            "markers": [asdict(marker) for marker in markers]})
+            await run_in_threadpool(finish_fill, session, target)
             yield _sse({"type": "done", "status": target.status, "iteration_count": target.iteration_count})
 
-        return StreamingResponse(events(), media_type="text/event-stream")
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/markers/{marker_id}/regenerate")
     def regenerate_marker(session_id: str, doc_id: str, marker_id: str) -> JsonBody:
         session = get_session(session_id)
         target = _find_target(session, doc_id)
         index = _marker_index(target, marker_id)
-        placeholder = _placeholder(target.markers[index], for_llm=True)
-        settings = _settings(session)
-        retriever = BM25ContextRetriever(load_context_chunks(settings.context_dir, settings.chunk_size_chars))
-        pairs, _ = create_provider(settings).complete_batch(
-            retriever.retrieve_for_batch([placeholder], settings.max_context_chars), [placeholder]
-        )
-        if not pairs:
+        if not run_batch(session, target, _plan_fill(session, target, [marker_id]), [marker_id]):
             raise HTTPException(status_code=502, detail="Provider returned no replacement")
-        _apply_pairs(target, pairs)
         if target.status == "to_fill":
             target.status = "in_validation"
-        store.save(session)
+            store.save(session)
         return asdict(target.markers[index])
 
     @app.post("/api/sessions/{session_id}/targets/{doc_id}/validate")

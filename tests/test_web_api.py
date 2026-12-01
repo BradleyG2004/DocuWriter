@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -115,6 +116,26 @@ class WebApiTests(unittest.TestCase):
         result = fitz.open(stream=downloaded.content, filetype="pdf")
         self.assertIn("PDF content added", result[0].get_text())
         result.close()
+
+    def test_fill_stream_emits_one_event_per_batch_with_rag_confidence(self) -> None:
+        session = self.client.post("/api/sessions/demo").json()
+        sid, target = session["session_id"], session["target_docs"][0]
+        with patch("docuwriter.web.create_provider", return_value=FakeProvider()):
+            stream = self.client.post(f"/api/sessions/{sid}/targets/{target['doc_id']}/fill-stream")
+        events = [json.loads(line[len("data: "):]) for line in stream.text.splitlines()
+                  if line.startswith("data: ")]
+        kinds = [event["type"] for event in events]
+        self.assertEqual(kinds[0], "started")
+        self.assertEqual(kinds[-1], "done")
+        completed = [event for event in events if event["type"] == "batch_completed"]
+        self.assertEqual(len(completed), events[0]["total_batches"])
+        self.assertGreater(len(completed), 1)  # 9 demo zones, batch size 5
+        markers = [marker for event in completed for marker in event["markers"]]
+        self.assertEqual(len(markers), len(target["markers"]))
+        self.assertTrue(all(m["rag_confidence"] in {"high", "moderate", "low"} for m in markers))
+        self.assertTrue(all(isinstance(m["rag_score"], float) for m in markers))
+        reloaded = self.client.get(f"/api/sessions/{sid}").json()["target_docs"][0]
+        self.assertEqual(reloaded["status"], "in_validation")
 
     def test_llm_failure_returns_502_and_stream_error_event(self) -> None:
         class DownProvider:
